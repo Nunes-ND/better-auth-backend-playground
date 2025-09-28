@@ -1,0 +1,103 @@
+#!/bin/sh
+# Exit on any error
+set -e
+
+# Check if there are any staged files
+if [ -z "$(git diff --cached --name-only)" ]; then
+  echo "No staged files to format"
+  exit 0
+fi
+
+# Store the hash of staged changes to detect modifications
+STAGED_HASH=$(git diff --cached | sha256sum | cut -d' ' -f1)
+
+# Save list of staged files (handling all file states)
+STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMR)
+PARTIALLY_STAGED=$(git diff --name-only)
+
+# Stash unstaged changes to preserve working directory
+# --keep-index keeps staged changes in working tree
+git stash push --quiet --keep-index --message "pre-commit-stash" || true
+STASHED=$?
+
+# Filtering only files that should go through the ultra -core
+LINT_FILES=$(echo "$STAGED_FILES" | grep -E '\.(js|ts|json|jsonc|md|mdx)$' | tr '\n' ' ')
+
+# Run Formatter only in relevant files
+FORMAT_EXIT_CODE=0
+if [ -n "$LINT_FILES" ]; then
+  echo "🎨 Running Ultracite on staged files..."
+  npx ultracite fix $LINT_FILES
+  FORMAT_EXIT_CODE=$?
+fi
+
+# If formatting fails, do not continue for tests
+if [ $FORMAT_EXIT_CODE -ne 0 ]; then
+  echo "❌ Linting failed. Commit aborted."
+  # Restores Stash before leaving so as not to leave Working Directory "Dirty"
+  if [ $STASHED -eq 0 ]; then
+    git stash pop --quiet || true
+  fi
+  exit $FORMAT_EXIT_CODE
+fi
+
+# Run tests related to files in Staged
+echo "🔍 Running tests for staged files..."
+# Filters only the test files (.test.ts) that are in the stage.
+TEST_FILES_IN_STAGE=$(echo "$STAGED_FILES" | grep '\.test\.ts$' | tr '\n' ' ')
+
+# Run the Vitest only if there are test files at Stage.
+TEST_EXIT_CODE=0
+if [ -n "$TEST_FILES_IN_STAGE" ]; then
+  npx vitest run $TEST_FILES_IN_STAGE
+  TEST_EXIT_CODE=$?
+fi
+
+# Restore working directory state
+if [ $STASHED -eq 0 ]; then
+  # Re-stage the formatted files
+  if [ -n "$STAGED_FILES" ]; then
+    echo "$STAGED_FILES" | while IFS= read -r file; do
+      if [ -f "$file" ]; then
+        git add "$file"
+      fi
+    done
+  fi
+  
+  # Restore unstaged changes
+  git stash pop --quiet || true
+  
+  # Restore partial staging if files were partially staged
+  if [ -n "$PARTIALLY_STAGED" ]; then
+    for file in $PARTIALLY_STAGED; do
+      if [ -f "$file" ] && echo "$STAGED_FILES" | grep -q "^$file$"; then
+        # File was partially staged - need to unstage the unstaged parts
+        git restore --staged "$file" 2>/dev/null || true
+        git add -p "$file" < /dev/null 2>/dev/null || git add "$file"
+      fi
+    done
+  fi
+else
+  # No stash was created, just re-add the formatted files
+  if [ -n "$STAGED_FILES" ]; then
+    echo "$STAGED_FILES" | while IFS= read -r file; do
+      if [ -f "$file" ]; then
+        git add "$file"
+      fi
+    done
+  fi
+fi
+
+# Check if staged files actually changed
+NEW_STAGED_HASH=$(git diff --cached | sha256sum | cut -d' ' -f1)
+if [ "$STAGED_HASH" != "$NEW_STAGED_HASH" ]; then
+  echo "✨ Files formatted by Ultracite"
+fi
+
+if [ $TEST_EXIT_CODE -ne 0 ]; then
+  echo "❌ Tests failed. Commit aborted."
+  exit $TEST_EXIT_CODE
+fi
+
+echo "✅ All checks passed!"
+exit 0

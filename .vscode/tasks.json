@@ -1,0 +1,22 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Debug: Start Server",
+      "type": "shell",
+      "command": "npx tsx watch --inspect-brk=9229 --env-file .env src/main.ts",
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "tsx-watch",
+        "pattern": {
+          "regexp": ".*"
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^Debugger listening on ws://",
+          "endsPattern": "^For help, see: https://nodejs.org/en/docs/inspector$"
+        }
+      }
+    }
+  ]
+}
